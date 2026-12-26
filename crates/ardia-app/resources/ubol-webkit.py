@@ -297,6 +297,16 @@ def host_patterns(names):
     return out
 
 
+def frame_url_patterns(names):
+    out = []
+    for n in names:
+        if not is_ascii(n) or not n:
+            continue
+        escaped = "".join("\\" + c if c in REGEX_SPECIALS else c for c in n.lower())
+        out.append("^https?://([^:/@]+\\.)?" + escaped + "[:/]")
+    return out
+
+
 def type_groups(condition):
     if "resourceTypes" in condition:
         types = [t for t in condition["resourceTypes"]]
@@ -343,7 +353,12 @@ def triggers(rule):
         base["load-type"] = ["first-party"]
     elif condition.get("domainType") == "thirdParty":
         base["load-type"] = ["third-party"]
-    if "initiatorDomains" in condition:
+    if "frameDomains" in condition:
+        frame_urls = frame_url_patterns(condition["frameDomains"])
+        if not frame_urls:
+            return []
+        base["if-frame-url"] = frame_urls
+    elif "initiatorDomains" in condition:
         names = domains(condition["initiatorDomains"])
         if not names:
             return []
@@ -373,6 +388,8 @@ def exclusion_triggers(rule, made):
     extra = []
     excluded_hosts = condition.get("excludedRequestDomains", [])
     if len(host_patterns(excluded_hosts)) != len(excluded_hosts):
+        return None
+    if "frameDomains" in condition and "excludedInitiatorDomains" in condition:
         return None
     if "initiatorDomains" in condition and all_domains(condition.get("excludedInitiatorDomains", [])) is None:
         return None
@@ -536,6 +553,7 @@ class GroupTrigger:
         self.case = bool(trigger.get("url-filter-is-case-sensitive"))
         self.domains = [n.lstrip("*") for n in trigger["if-domain"]] if "if-domain" in trigger else None
         self.unless = tuple(trigger.get("unless-domain", ()))
+        self.frame_urls = tuple(trigger.get("if-frame-url", ()))
         self.fields = {k: frozenset(trigger[k]) for k in ("resource-type", "load-type", "load-context") if k in trigger}
         self.host = trigger_host(self.url)
 
@@ -550,7 +568,7 @@ class GroupTrigger:
         return True
 
     def within(self, other):
-        if self.url != other.url or self.case != other.case or self.unless != other.unless:
+        if self.url != other.url or self.case != other.case or self.unless != other.unless or self.frame_urls != other.frame_urls:
             return False
         for key, values in other.fields.items():
             if key not in self.fields or not self.fields[key] <= values:
@@ -834,7 +852,7 @@ ARDIA_LIST_FIXES = {
         {
             "action": {"type": "allow"},
             "condition": {
-                "initiatorDomains": ["hotstar.com", "jiohotstar.com"],
+                "frameDomains": ["hotstar.com", "jiohotstar.com"],
                 "requestDomains": ["bifrost-api.hotstar.com"],
             },
             "priority": 30,
@@ -842,7 +860,7 @@ ARDIA_LIST_FIXES = {
         {
             "action": {"type": "allow"},
             "condition": {
-                "initiatorDomains": ["hulu.com"],
+                "frameDomains": ["hulu.com"],
                 "requestDomains": ["t2.hulu.com", "vortex.hulu.com"],
             },
             "priority": 30,

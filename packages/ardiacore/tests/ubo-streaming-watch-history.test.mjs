@@ -47,6 +47,45 @@ const CASES = [
   { url: "https://www.hulu.com/metricsconfig", doc: "https://www.hulu.com/watch/1", allowed: false },
 ];
 
+const FRAME_CASES = [
+  {
+    url: "https://bifrost-api.hotstar.com/v1/events",
+    top: "https://www.hotstar.com/in/shows/1",
+    frame: "https://thirdparty.example/embed",
+    allowed: false,
+  },
+  {
+    url: "https://bifrost-api.hotstar.com/v1/events",
+    top: "https://www.jiohotstar.com/in/shows/1",
+    frame: "https://thirdparty.example/embed",
+    allowed: false,
+  },
+  {
+    url: "https://bifrost-api.hotstar.com/v1/events",
+    top: "https://www.hotstar.com/in/shows/1",
+    frame: "https://player.hotstar.com/embed",
+    allowed: true,
+  },
+  {
+    url: "https://t2.hulu.com/v1/beacon",
+    top: "https://www.hulu.com/watch/1",
+    frame: "https://thirdparty.example/embed",
+    allowed: false,
+  },
+  {
+    url: "https://vortex.hulu.com/v1/events",
+    top: "https://www.hulu.com/watch/1",
+    frame: "https://thirdparty.example/embed",
+    allowed: false,
+  },
+  {
+    url: "https://t2.hulu.com/v1/beacon",
+    top: "https://www.hulu.com/watch/1",
+    frame: "https://player.hulu.com/embed",
+    allowed: true,
+  },
+];
+
 const listFixesSource = (script) => /^list_fixes = r'''\n([\s\S]*?)^'''$/m.exec(script)?.[1];
 
 function loadUboListFixes(script) {
@@ -66,16 +105,18 @@ function hostMatchesDomainEntry(host, entry) {
   return lowered === entry;
 }
 
-function evaluateWebKitRules(rules, requestUrl, docUrl) {
-  const docHost = new URL(docUrl).hostname.toLowerCase();
+function evaluateWebKitRules(rules, requestUrl, topUrl, frameUrl = topUrl) {
+  const topHost = new URL(topUrl).hostname.toLowerCase();
   const ordered = [...rules].sort((a, b) => a.priority - b.priority || Number(a.exception) - Number(b.exception));
   let blocked = false;
   for (const entry of ordered) {
     const trigger = entry.rule.trigger;
     const regex = new RegExp(trigger["url-filter"], trigger["url-filter-is-case-sensitive"] ? "" : "i");
     if (!regex.test(requestUrl)) continue;
-    if (trigger["if-domain"] && !trigger["if-domain"].some((domain) => hostMatchesDomainEntry(docHost, domain))) continue;
-    if (trigger["unless-domain"] && trigger["unless-domain"].some((domain) => hostMatchesDomainEntry(docHost, domain))) continue;
+    if (trigger["if-domain"] && !trigger["if-domain"].some((domain) => hostMatchesDomainEntry(topHost, domain))) continue;
+    if (trigger["unless-domain"] && trigger["unless-domain"].some((domain) => hostMatchesDomainEntry(topHost, domain))) continue;
+    if (trigger["if-frame-url"] && !trigger["if-frame-url"].some((pattern) => new RegExp(pattern, "i").test(frameUrl))) continue;
+    if (trigger["unless-frame-url"] && trigger["unless-frame-url"].some((pattern) => new RegExp(pattern, "i").test(frameUrl))) continue;
     if (entry.rule.action.type === "block") blocked = true;
     else if (entry.rule.action.type === "ignore-previous-rules") blocked = false;
   }
@@ -139,6 +180,11 @@ test("uBlock Origin allows Hotstar and Hulu watch-history endpoints on first-par
       const decision = engine.matchRequest(context);
       assert.equal(decision === 1, !item.allowed, `${item.url} from ${item.doc}: expected allowed=${item.allowed}, got decision=${decision}`);
     }
+    for (const item of FRAME_CASES) {
+      context.setURL(item.url).setType("xmlhttprequest").setDocOriginFromURL(item.frame).setTabOriginFromURL(item.top);
+      const decision = engine.matchRequest(context);
+      assert.equal(decision === 1, !item.allowed, `${item.url} from frame ${item.frame} on ${item.top}: expected allowed=${item.allowed}, got decision=${decision}`);
+    }
 
     engine.reset();
     compileInto(withFixes(EASYPRIVACY_SAMPLE, "easyprivacy"));
@@ -184,10 +230,26 @@ test("ubol-webkit.py emits scoped easyprivacy allow rules for Hotstar and Hulu w
     const raw = inflateRawSync(readFileSync(join(out, "easyprivacy.rules"))).toString("utf8");
     const parsed = parsePackedRules(raw);
 
+    const allows = parsed.filter((entry) => entry.exception);
+    assert.equal(allows.length, EASYPRIVACY_WATCH_HISTORY_FIXES.length);
+    for (const entry of allows) {
+      assert.ok(Array.isArray(entry.rule.trigger["if-frame-url"]), "WebKit allow rule scopes to requesting frame via if-frame-url");
+      assert.equal(entry.rule.trigger["if-domain"], undefined, "WebKit allow rule does not rely on top-document if-domain");
+    }
+
     for (const item of CASES) {
       const blocked = evaluateWebKitRules(parsed, item.url, item.doc);
       assert.equal(blocked, !item.allowed, `WebKit ${item.url} from ${item.doc}: expected allowed=${item.allowed}`);
     }
+    for (const item of FRAME_CASES) {
+      const blocked = evaluateWebKitRules(parsed, item.url, item.top, item.frame);
+      assert.equal(blocked, !item.allowed, `WebKit ${item.url} from frame ${item.frame} on ${item.top}: expected allowed=${item.allowed}`);
+    }
+    assert.equal(
+      evaluateWebKitRules(parsed, "https://bifrost-api.hotstar.com/v1/events", "https://www.hotstar.com/in/shows/1", "https://evil.@hotstar.com/embed"),
+      true,
+      "WebKit if-frame-url rejects userinfo host spoofing",
+    );
 
     const withUserImportant = [
       ...parsed,
@@ -233,7 +295,8 @@ out = []
 for rule in fixes.get("easyprivacy", []):
     assert rule["action"] == {"type": "allow"}
     assert rule["priority"] == 30
-    domains = "|".join(rule["condition"]["initiatorDomains"])
+    assert "initiatorDomains" not in rule["condition"]
+    domains = "|".join(rule["condition"]["frameDomains"])
     for host in rule["condition"]["requestDomains"]:
         out.append(f"@@||{host}^$domain={domains}")
 print(json.dumps(out))`,

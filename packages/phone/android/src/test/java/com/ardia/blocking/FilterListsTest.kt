@@ -270,4 +270,14 @@ class FilterListsTest {
             assertTrue(overridden.blocks("https://bifrost-api.hotstar.com/v1/events", "https://www.hotstar.com/in/shows/1", type = RequestType.XHR))
         }
     }
+
+    @Test
+    fun extraLinesApplyEvenWhenSourceListLeavesAConditionalBlockOpen() {
+        val parsed = FilterParser.parse(
+            "!#if env_safari\n".reader().buffered(),
+            "ublock-filters",
+            extraLines = listOf("example.com##+js(trusted-ra, Element.prototype.setAttribute, 1, x)"),
+        )
+        assertEquals(1, parsed.scriptlets.bodies("example.com").size)
+    }
 }
